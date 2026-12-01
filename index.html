@@ -2176,6 +2176,30 @@ const MONGO_API = '/api/mongo';
 const BATCH_API = '/api/mongo-batch';
 const WIP_API   = '/api/wip';
 
+// Every call to this dashboard's data endpoints carries the signed-in person's session pass
+// (from api/google-verify.js or api/sso-verify.js). The server refuses calls without a valid one;
+// if that happens mid-session (pass expired, user deactivated) the person is sent back to sign in.
+(function () {
+  const baseFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (!/\/api\/(mongo|mongo-batch|wip)(\?|$)/.test(url)) return baseFetch(input, init);
+    let token = '';
+    try { token = (JSON.parse(localStorage.getItem('sar_sg_ops_session') || 'null') || {}).token || ''; } catch (e) {}
+    const opts = Object.assign({}, init);
+    const headers = new Headers(opts.headers || {});
+    if (token) headers.set('Authorization', 'Bearer ' + token);
+    opts.headers = headers;
+    return baseFetch(input, opts).then(function (r) {
+      if (r.status === 401 && typeof currentUser !== 'undefined' && currentUser) {
+        signOut();
+        showSigninError('Your session has ended. Please sign in again.');
+      }
+      return r;
+    });
+  };
+})();
+
 // ── PRE-CALCULATE MAIN METRICS BADGES ───────────────────────
 // skipPage: the page that is about to be drawn properly by renderPage() - redrawing it here
 // first would drop its heat-map shading and collapse the rows the user had open
@@ -3078,7 +3102,7 @@ function handleAuth() {
           setSigninBtnDisplay('flex');
           return;
         }
-        await verifyUser(data.user);
+        await verifyUser(data.user, { token: data.token });
       } catch(e) {
         console.error('Auth error:', e);
         showSigninError('Sign-in failed. Please try again.');
@@ -3107,7 +3131,7 @@ async function verifyUser(user, opts) {
   opts = opts || {};
   try {
     const email = (user.email || '').toLowerCase().trim();
-    saveSession({ email, name: user.name || email, picture: user.picture }, !!opts.restoring);
+    saveSession({ email, name: user.name || email, picture: user.picture }, !!opts.restoring, opts.token);
 
     currentUser    = { email, name: user.name || email, picture: user.picture };
     currentRole    = user.role || 'Viewer';
@@ -3154,11 +3178,12 @@ function showSigninError(msg) {
 // so a reload no longer logs them out. On every load the account is checked again in the
 // database: a user who was removed or made inactive is sent back to the sign-in page.
 const SESSION_KEY = 'sar_sg_ops_session';
-function saveSession(info, keepExpiry) {
+// token = the session pass from the server; a restore keeps the one already saved.
+function saveSession(info, keepExpiry, token) {
   try {
     const old = loadSession();
     const exp = keepExpiry && old ? old.exp : Date.now() + SESSION_DURATION;
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ email: info.email, name: info.name, picture: info.picture, exp }));
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ email: info.email, name: info.name, picture: info.picture, exp, token: token || (old && old.token) || '' }));
   } catch (e) {}
 }
 function loadSession() {
@@ -3176,6 +3201,8 @@ function sessionLeftMs() { const v = loadSession(); return v ? v.exp - Date.now(
   if (hub) return;
   const sess = loadSession();
   if (!sess) return;
+  // Saved before session passes existed: sign in once more to get one.
+  if (!sess.token) { clearSession(); return; }
   const page = document.getElementById('signInPage');
   const box = document.getElementById('googleBtnContainer');
   document.getElementById('signinLoading').style.display = 'block';
@@ -3206,7 +3233,9 @@ function sessionLeftMs() { const v = loadSession(); return v ? v.exp - Date.now(
     stored = sessionStorage.getItem('sar_hub_sso_user');
   } catch (e) { return; }
   if (!stored) return;
-  try { sessionStorage.removeItem('sar_hub_sso_user'); } catch (e) {}
+  let hubToken = '';
+  try { hubToken = sessionStorage.getItem('sar_hub_session_token') || ''; } catch (e) {}
+  try { sessionStorage.removeItem('sar_hub_sso_user'); sessionStorage.removeItem('sar_hub_session_token'); } catch (e) {}
   // wait until the whole script has run (the loading bar and other values further down must exist first)
   await new Promise(r => setTimeout(r, 0));
 
@@ -3218,7 +3247,7 @@ function sessionLeftMs() { const v = loadSession(); return v ? v.exp - Date.now(
     currentUser    = { email, name: user.name || email, picture: user.picture };
     currentRole    = user.role || 'Viewer';
     currentUserDoc = user;
-    saveSession(currentUser);
+    saveSession(currentUser, false, hubToken);
 
     document.getElementById('signInPage').style.display = 'none';
     document.getElementById('appShell').style.display = 'flex';

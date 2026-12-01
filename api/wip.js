@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { authenticate, refuse } from './_auth.js';
 
 const uri    = process.env.MONGO_URI;
 const SECRET = process.env.BATCH_SECRET;
@@ -19,7 +20,7 @@ let cache = { data: null, builtAt: null };
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-batch-secret');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-batch-secret, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   if (req.method === 'POST') {
@@ -49,6 +50,9 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'GET') {
+    // Reads need a signed-in, active user; writes above need BATCH_SECRET (the Apps Script sync).
+    try { if (!(await authenticate(req))) return refuse(res); }
+    catch (e) { console.error('auth:', e.message); return res.status(500).json({ error: 'Server misconfiguration. Contact your administrator.' }); }
     try {
       const now = new Date();
       // Work on a local snapshot: a wipe/push resets `cache` while this request
