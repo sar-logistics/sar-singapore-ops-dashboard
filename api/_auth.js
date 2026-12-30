@@ -101,3 +101,18 @@ export async function authenticate(req) {
 export function refuse(res) {
   return res.status(401).json({ error: 'Please sign in again.', signin: true });
 }
+
+// The Apps Script sync (pushOpsMapping / user push) has no signed-in person, so it proves itself with the same
+// BATCH_SECRET the job-data sync uses (header x-batch-secret). This opens ONLY what that push needs, nothing
+// else: reading and writing the users / ops_mapping collections, and clearing ops_mapping before a re-push.
+const SYNC_ACTIONS = { find: 1, findOne: 1, countDocuments: 1, insertOne: 1, updateOne: 1, deleteMany: 1 };
+const SYNC_COLLECTIONS = { users: ['find', 'findOne', 'countDocuments', 'insertOne', 'updateOne'], ops_mapping: ['find', 'findOne', 'countDocuments', 'insertOne', 'updateOne', 'deleteMany'] };
+export function syncAuthorized(req, body) {
+  const expected = process.env.BATCH_SECRET;
+  const given = req.headers['x-batch-secret'];
+  if (!expected || typeof given !== 'string') return false;
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  const { action, collection } = body || {};
+  return !!SYNC_ACTIONS[action] && Object.prototype.hasOwnProperty.call(SYNC_COLLECTIONS, collection) && SYNC_COLLECTIONS[collection].includes(action);
+}

@@ -1,5 +1,5 @@
 import { MongoClient } from 'mongodb';
-import { authenticate, refuse } from './_auth.js';
+import { authenticate, refuse, syncAuthorized } from './_auth.js';
 const uri = process.env.MONGO_URI;
 let client;
 async function getClient() {
@@ -12,8 +12,8 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  // Only signed-in, active users (see api/_auth.js).
-  try { if (!(await authenticate(req))) return refuse(res); }
+  // Only signed-in, active users (see api/_auth.js), or the Apps Script user / Ops Mapping push with BATCH_SECRET.
+  try { if (!syncAuthorized(req, req.body) && !(await authenticate(req))) return refuse(res); }
   catch (e) { console.error('mongo auth:', e.message); return res.status(500).json({ error: 'Server misconfiguration. Contact your administrator.' }); }
   try {
     const { action, collection, filter = {}, update, document, documents, limit = 2000, skip = 0 } = req.body;
