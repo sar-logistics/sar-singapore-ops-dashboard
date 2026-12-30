@@ -123,7 +123,12 @@ export default async function handler(req, res) {
       }
       res.setHeader('X-Cache', 'HIT');
       res.setHeader('X-Cache-Age', Math.floor((new Date() - new Date(cache.builtAt)) / 1000));
-      return res.status(200).json({ records: cache.data, users: cache.users || [], builtAt: cache.builtAt, lastSyncAt: cache.lastSyncAt || null });
+      // Users are tiny and change on their own (Admin Panel, Ops Mapping push), so read them fresh on every
+      // load - only the big job lists stay cached. Falls back to the cached copy if the read fails.
+      let users = cache.users || [];
+      try { users = await (await getClient()).db(DB).collection('users').find({}).toArray(); cache.users = users; }
+      catch (e) { console.error('users refresh failed, using cached copy:', e.message); }
+      return res.status(200).json({ records: cache.data, users, builtAt: cache.builtAt, lastSyncAt: cache.lastSyncAt || null });
     } catch (e) {
       console.error(e);
       return res.status(500).json({ error: e.message });
